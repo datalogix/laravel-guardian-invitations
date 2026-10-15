@@ -1,0 +1,13 @@
+{
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "jsx": "preserve",
+        // Published next to the pages of Guardian, they import its components as siblings.
+        "rootDirs": ["resources/js/vue", "vendor/datalogix/laravel-guardian/src/Framework/Inertia/resources/js/vue"]
+    },
+    "include": [
+        "resources/js/vue/**/*.ts",
+        "resources/js/vue/**/*.vue",
+        "vendor/datalogix/laravel-guardian/types/*.d.ts"
+    ]
+}
