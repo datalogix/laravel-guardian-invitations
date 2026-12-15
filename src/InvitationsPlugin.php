@@ -27,7 +27,7 @@ class InvitationsPlugin extends AbstractPlugin
 
     protected int|false $pruneDays = false;
 
-    protected int|false $resendMaxAttempts = 3;
+    protected int|false $acceptInvitationResendMaxAttempts = 3;
 
     public function getId(): string
     {
@@ -59,8 +59,8 @@ class InvitationsPlugin extends AbstractPlugin
     /**
      * Only what is passed changes: calling it again keeps the rest. The link works for `linkExpireHours`:
      * see `invite()`. `pruneAfterDays` deletes, with `guardian:prune`, the accounts whose invitation
-     * was not accepted within that many days. `resendMaxAttempts` is how many new links an expired
-     * one may ask for in an hour.
+     * was not accepted within that many days. `acceptInvitationResendMaxAttempts` is how many new links an
+     * expired one may ask for in an hour.
      *
      * @param  string|Closure|array<int, string>|false|null  $acceptInvitationRouteAction
      * @param  list<string>|null  $acceptInvitationAliases
@@ -74,14 +74,14 @@ class InvitationsPlugin extends AbstractPlugin
         int|false|null $acceptInvitationMaxAttempts = null,
         BackedEnum|string|null $acceptInvitationLayout = null,
         ?array $acceptInvitationAliases = null,
+        int|false|null $acceptInvitationResendMaxAttempts = null,
         ?int $linkExpireHours = null,
         int|false|null $pruneAfterDays = null,
-        int|false|null $resendMaxAttempts = null,
     ): static {
         $this->configureFeature($this->getAcceptInvitationFeature(), $acceptInvitation, $acceptInvitationRouteAction, $acceptInvitationRouteSlug, $acceptInvitationRouteName, $acceptInvitationResponse, $acceptInvitationMaxAttempts, $acceptInvitationLayout, $acceptInvitationAliases);
 
         $this->linkExpireHours = max(1, $linkExpireHours ?? $this->linkExpireHours);
-        $this->resendMaxAttempts = $resendMaxAttempts ?? $this->resendMaxAttempts;
+        $this->acceptInvitationResendMaxAttempts = $acceptInvitationResendMaxAttempts ?? $this->acceptInvitationResendMaxAttempts;
 
         if ($pruneAfterDays !== null) {
             $this->pruneDays = $pruneAfterDays === false ? false : max(1, $pruneAfterDays);
@@ -95,9 +95,9 @@ class InvitationsPlugin extends AbstractPlugin
         return $this->fortress->getFeature(AcceptInvitationFeature::class);
     }
 
-    public function getResendMaxAttempts(): int|false
+    public function getAcceptInvitationResendMaxAttempts(): int|false
     {
-        return $this->resendMaxAttempts;
+        return $this->acceptInvitationResendMaxAttempts;
     }
 
     /**

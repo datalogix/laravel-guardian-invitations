@@ -16,7 +16,7 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 uses(ReadsInvitationLinks::class);
 
 defineEnvironment(function () {
-    $this->withFortresses(fn (): array => [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make(resendMaxAttempts: 1))]);
+    $this->withFortresses(fn (): array => [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make(acceptInvitationResendMaxAttempts: 1))]);
 });
 
 beforeEach(function () {
