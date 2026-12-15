@@ -6,7 +6,7 @@
 composer require datalogix/laravel-guardian-invitations
 ```
 
-Installation, options and pages: **[docs](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins/invitations.md)**
+Installation, options and pages: **[docs](docs/invitations.md)**
 
 ## Testing
 

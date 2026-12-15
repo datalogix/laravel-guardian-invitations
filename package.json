@@ -7,7 +7,7 @@
     "scripts": {
         "format": "eslint --fix && npm run prettier -- --write",
         "lint": "eslint --max-warnings 0 && npm run prettier -- --check",
-        "prettier": "prettier resources/js eslint.config.js package.json tsconfig*.json .prettierrc README.md",
+        "prettier": "prettier resources/js eslint.config.js package.json tsconfig*.json .prettierrc README.md \"docs/**/*.md\"",
         "typecheck": "npm run typecheck:vue && npm run typecheck:react",
         "typecheck:vue": "vue-tsc -p tsconfig.vue.json",
         "typecheck:react": "tsc -p tsconfig.react.json"
