@@ -70,7 +70,7 @@ test('the link opens the page for that account', function () {
     $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
 
     $this->get($this->linkSentTo($user))->assertOk()->assertSee('accept-invitation valid jane@example.com');
-});
+})->group('livewire');
 
 test('choosing the password logs in and verifies the email', function () {
     Event::fake([InvitationAccepted::class]);
@@ -150,13 +150,13 @@ test('the link survives a key rotation', function () {
     [$id, $token] = $this->userAndToken($link);
     app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
     $this->assertAuthenticatedAs($user);
-});
+})->group('livewire');
 
 test('a tampered link is not valid', function () {
     $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
 
     $this->get($this->linkSentTo($user).'x')->assertOk()->assertSee('accept-invitation invalid');
-});
+})->group('livewire');
 
 test('an expired link offers a new one', function () {
     $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
@@ -165,7 +165,7 @@ test('an expired link offers a new one', function () {
     $this->travel(73)->hours();
 
     $this->get($link)->assertOk()->assertSee('accept-invitation expired jane@example.com');
-});
+})->group('livewire');
 
 test('a link whose password was chosen says so', function () {
     $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
@@ -175,7 +175,7 @@ test('a link whose password was chosen says so', function () {
     $this->app['auth']->guard()->logout();
 
     $this->get($link)->assertOk()->assertSee('accept-invitation used');
-});
+})->group('livewire');
 
 test('an expired link sends a new one a few times', function () {
     // The token depends on the second of the invitation, which each new link sets again.
@@ -290,7 +290,7 @@ test('a pending account can be invited again and its previous link stops working
 
     $this->get($first)->assertSee('accept-invitation invalid');
     Notification::assertSentToTimes($user, InvitationNotification::class, 2);
-});
+})->group('livewire');
 
 test('an account whose password was chosen cannot be invited again', function () {
     try {
@@ -451,7 +451,7 @@ test('pending invitations can be listed and revoked', function () {
 
     $this->expectException(InvitationException::class);
     InvitationsPlugin::get()->revokeInvitation(User::firstWhere('email', 'john@example.com'));
-});
+})->group('livewire');
 
 test('the plugin tells its fortress and column', function () {
     expect(InvitationsPlugin::get()->getFortress())->toBe(Guardian::getDefaultFortress());

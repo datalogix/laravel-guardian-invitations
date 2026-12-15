@@ -50,7 +50,7 @@ test('an invited user who resets the password is no longer pending', function ()
     $this->travel(8)->days();
     $this->artisan('guardian:prune')->assertSuccessful();
     expect($user->fresh())->not->toBeNull();
-});
+})->group('livewire');
 
 test('prune is scheduled when invitations are pruned', function () {
     expect(scheduledCommandsOfThePrunedFortress())->toContain('guardian:prune');
