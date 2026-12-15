@@ -1,0 +1,27 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "noFallthroughCasesInSwitch": true,
+        "noEmit": true,
+        "isolatedModules": true,
+        "verbatimModuleSyntax": true,
+        "skipLibCheck": true,
+        // The core, symlinked into vendor while developing, brings its own node_modules: its components must be
+        // checked against the same types as the pages.
+        "paths": {
+            "react": ["./node_modules/@types/react"],
+            "react/*": ["./node_modules/@types/react/*"],
+            "vue": ["./node_modules/vue"],
+            "@inertiajs/core": ["./node_modules/@inertiajs/core"],
+            "@inertiajs/react": ["./node_modules/@inertiajs/react"],
+            "@inertiajs/vue3": ["./node_modules/@inertiajs/vue3"]
+        }
+    }
+}

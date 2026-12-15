@@ -4,8 +4,8 @@ namespace Datalogix\GuardianInvitations\Framework\Inertia\Controllers;
 
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Notifier;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Status;
 use Datalogix\GuardianInvitations\Actions\AcceptInvitation as AcceptInvitationAction;
 use Datalogix\GuardianInvitations\Actions\RequestNewInvitation;
 use Datalogix\GuardianInvitations\Exceptions\InvitationException;
@@ -32,12 +32,12 @@ class AcceptInvitationController extends PageController
     protected function props(Request $request): array
     {
         [$state, $user] = app(Invitations::class)->linkState($request);
-        $feature = InvitationsPlugin::get()->getInvitationFeature();
+        $feature = InvitationsPlugin::get()->getAcceptInvitationFeature();
 
         return [
             'state' => $state,
             'email' => $user === null ? null : UserAttributes::get($user, 'email'),
-            'loginUrl' => Guardian::loginUrl(),
+            'loginUrl' => Guardian::getLoginUrl(),
             // Posted with the query of the link, so its signature still covers the token.
             'endpoints' => [
                 'submit' => $feature->getEndpointUrl('submit').'?'.$request->getQueryString(),
@@ -46,6 +46,9 @@ class AcceptInvitationController extends PageController
         ];
     }
 
+    /**
+     * @return mixed
+     */
     public function submit(Request $request)
     {
         if (! URL::hasCorrectSignature($request)) {
@@ -54,7 +57,7 @@ class AcceptInvitationController extends PageController
 
         // Opened before the link expired: back to the page, which offers to send a new one.
         if (! URL::signatureHasNotExpired($request)) {
-            return redirect()->to(InvitationsPlugin::get()->getInvitationFeature()->getUrl().'?'.$request->getQueryString());
+            return redirect()->to(InvitationsPlugin::get()->getAcceptInvitationFeature()->getUrl().'?'.$request->getQueryString());
         }
 
         $action = app(AcceptInvitationAction::class);
@@ -62,13 +65,16 @@ class AcceptInvitationController extends PageController
 
         $result = $action((string) $request->query('user'), (string) $request->query('token'), $data);
 
-        return $this->respond(Guardian::respondToAuthenticationFlow($result, InvitationsPlugin::get()->getInvitationFeature()->getResponse()), $request);
+        return $this->respond($result->toResponse(InvitationsPlugin::get()->getAcceptInvitationFeature()->getResponse()), $request);
     }
 
+    /**
+     * @return mixed
+     */
     public function resend(Request $request)
     {
         // Signed for the page of the link, not this endpoint: checked against it, expired or not.
-        $link = Request::create(InvitationsPlugin::get()->getInvitationFeature()->getUrl().'?'.$request->getQueryString());
+        $link = Request::create(InvitationsPlugin::get()->getAcceptInvitationFeature()->getUrl().'?'.$request->getQueryString());
 
         if (! URL::hasCorrectSignature($link)) {
             abort(403);
@@ -85,7 +91,7 @@ class AcceptInvitationController extends PageController
             return back()->withErrors($exception->errors());
         }
 
-        Notifier::notify('We sent you a new link. Check your e-mail.', 'success');
+        Status::flash('We sent you a new link. Check your e-mail.', 'success');
 
         return back();
     }

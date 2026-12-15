@@ -4,50 +4,45 @@ namespace Datalogix\GuardianInvitations\Tests\Feature\Auth;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\Guardian\Testing\Fixtures\Steps\AcceptTermsStep;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
-use Datalogix\GuardianInvitations\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\Steps\AcceptTermsStep;
 use Illuminate\Support\Facades\Notification;
 
-class InvitationAuthenticationStepTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [
-            Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make())->authenticationStep('terms', AcceptTermsStep::class),
-            Fortress::make()->basic()->id('shop')->path('shop'),
-        ];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+defineEnvironment(function ($app) {
+    $app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'users']);
 
-        Notification::fake();
-    }
+    $this->withFortresses(fn (): array => [
+        Fortress::make()->admin()->guard('admin')->default()->plugin(InvitationsPlugin::make())->authenticationStep('terms', AcceptTermsStep::class),
+        Fortress::make()->basic()->id('shop')->path('shop'),
+    ]);
+});
 
-    public function test_signing_in_another_way_accepts_the_invitation_only_once_the_steps_are_passed(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Needs Terms', 'email' => 'jane@example.com']);
-        $flow = app(PostAuthenticationFlow::class);
+beforeEach(function () {
+    Notification::fake();
+});
 
-        $this->assertEquals(AuthenticationFlowResult::pending('terms'), $flow->handle($user, method: 'passkey'));
-        $this->assertNotNull($user->fresh()->invited_at);
+test('logging in another way accepts the invitation only once the steps are passed', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Needs Terms', 'email' => 'jane@example.com']);
+    $flow = app(PostAuthenticationFlow::class);
 
-        $flow->finalize($user->fresh(), details: ['terms' => 'accepted']);
+    expect($flow->handle(new LoginAttempt($user, method: 'passkey')))->toEqual(PostAuthenticationFlowResult::pending('terms'));
+    expect($user->fresh()->invited_at)->not->toBeNull();
 
-        $this->assertNull($user->fresh()->invited_at);
-    }
+    $flow->complete('terms', $user->fresh(), ['terms' => 'accepted']);
 
-    public function test_signing_in_to_a_fortress_without_invitations_accepts_it_too(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        Guardian::setCurrentFortress(Guardian::getFortress('shop'));
+    expect($user->fresh()->invited_at)->toBeNull();
+});
 
-        app(PostAuthenticationFlow::class)->handle($user->fresh());
+test('logging in to a fortress without invitations accepts it too', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    Guardian::setCurrentFortress(Guardian::getFortress('shop'));
 
-        $this->assertNull($user->fresh()->invited_at);
-    }
-}
+    app(PostAuthenticationFlow::class)->handle(new LoginAttempt($user->fresh()));
+
+    expect($user->fresh()->invited_at)->toBeNull();
+});

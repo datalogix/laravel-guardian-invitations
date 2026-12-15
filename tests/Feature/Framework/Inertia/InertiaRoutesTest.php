@@ -3,30 +3,26 @@
 namespace Datalogix\GuardianInvitations\Tests\Feature\Framework\Inertia;
 
 use Datalogix\Guardian\Fortress;
+use Datalogix\Guardian\Http\Middleware\ThrottleRequests as GuardianThrottleRequests;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
 
-class InertiaRoutesTest extends InertiaTestCase
-{
-    protected function withInvitations(): array
-    {
-        return [Fortress::make()->inertia()->basic()->plugin(InvitationsPlugin::make())];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    #[WithFortresses('withInvitations')]
-    public function test_neither_the_page_nor_its_endpoints_keep_the_throttle_of_the_page(): void
-    {
-        $page = Route::getRoutes()->getByName('auth.invitation');
-        $submit = Route::getRoutes()->getByName('auth.invitation.submit');
-        $throttled = fn ($route) => array_filter(
-            Route::gatherRouteMiddleware($route),
-            fn ($name) => is_string($name) && str_starts_with($name, ThrottleRequests::class),
-        );
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->inertia()->basic()->plugin(InvitationsPlugin::make())]);
+});
 
-        $this->assertNotEmpty(array_filter($page->gatherMiddleware(), fn ($name) => str_starts_with((string) $name, 'throttle:')));
-        $this->assertEmpty($throttled($page));
-        $this->assertEmpty($throttled($submit));
-    }
-}
+test('neither the page nor its endpoints keep the throttle of the page', function () {
+    $page = Route::getRoutes()->getByName('auth.invitation');
+    $submit = Route::getRoutes()->getByName('auth.invitation.submit');
+    $throttled = fn ($route) => array_filter(
+        Route::gatherRouteMiddleware($route),
+        fn ($name) => is_string($name) && (str_starts_with($name, ThrottleRequests::class) || str_starts_with($name, GuardianThrottleRequests::class)),
+    );
+
+    expect(array_filter($page->gatherMiddleware(), fn ($name) => str_starts_with((string) $name, 'throttle:') || str_starts_with((string) $name, GuardianThrottleRequests::class.':')))->not->toBeEmpty();
+    expect($throttled($page))->toBeEmpty();
+    expect($throttled($submit))->toBeEmpty();
+});

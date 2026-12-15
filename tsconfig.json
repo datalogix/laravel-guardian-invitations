@@ -1,13 +1,7 @@
 {
-    "compilerOptions": {
-        "target": "ES2022",
-        "module": "ESNext",
-        "moduleResolution": "bundler",
-        "lib": ["ES2022", "DOM", "DOM.Iterable"],
-        "strict": true,
-        "noEmit": true,
-        "isolatedModules": true,
-        "verbatimModuleSyntax": true,
-        "skipLibCheck": true
-    }
+    "files": [],
+    "references": [
+        { "path": "./tsconfig.vue.json" },
+        { "path": "./tsconfig.react.json" }
+    ]
 }

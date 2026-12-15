@@ -3,22 +3,15 @@
 namespace Datalogix\GuardianInvitations\Enums;
 
 use Datalogix\Guardian\Contracts\AccountEventType;
+use Datalogix\Guardian\Enums\Concerns\HasAccountEventDefaults;
 
 enum InvitationAccountEvent: string implements AccountEventType
 {
+    use HasAccountEventDefaults;
+
     case InvitationSent = 'invitation_sent';
 
     case InvitationAccepted = 'invitation_accepted';
-
-    public function isKeptByDefault(): bool
-    {
-        return true;
-    }
-
-    public function isFailure(): bool
-    {
-        return false;
-    }
 
     public function describe(array $details = []): string
     {

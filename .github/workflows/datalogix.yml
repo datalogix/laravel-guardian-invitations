@@ -1,0 +1,27 @@
+name: datalogix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    uses: datalogix/workflows/.github/workflows/package.yml@v2
+    secrets: inherit
+    # The lowest versions composer.json allows, so prefer-lowest tests the minimums it declares.
+    # The pages import Guardian's components from vendor/, which the js job doesn't install: tests.yml typechecks them.
+    with:
+      laravel: '["^12.71", "^13.40"]'
+      exclude: |
+        [
+          {"laravel": "^13.40", "php": "8.2"},
+          {"stability": "prefer-lowest", "php": "8.4"},
+          {"stability": "prefer-lowest", "php": "8.5"}
+        ]
+      typecheck: false

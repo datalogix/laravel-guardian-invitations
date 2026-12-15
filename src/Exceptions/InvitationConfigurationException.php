@@ -2,12 +2,12 @@
 
 namespace Datalogix\GuardianInvitations\Exceptions;
 
-use Datalogix\Guardian\Exceptions\GuardianException;
+use Datalogix\Guardian\Exceptions\ConfigurationException;
 
-class InvitationConfigurationException extends GuardianException
+class InvitationConfigurationException extends ConfigurationException
 {
-    public static function disabled(string $fortressId): static
+    public static function disabled(string $fortressId): self
     {
-        return new static("The [{$fortressId}] fortress has no invitations: call ->plugin(InvitationsPlugin::make()) on it before inviting.");
+        return new self("The [{$fortressId}] fortress has no invitations: call ->plugin(InvitationsPlugin::make()) on it before inviting.");
     }
 }

@@ -19,27 +19,36 @@
     "require": {
         "php": "^8.2",
         "datalogix/laravel-guardian": "@dev",
-        "datalogix/laravel-guardian-plugin-kit": "@dev",
-        "laravel/framework": "^12.0|^13.0"
+        "laravel/framework": "^12.71|^13.40"
     },
     "require-dev": {
+        "driftingly/rector-laravel": "^2.5",
         "inertiajs/inertia-laravel": "^2.0|^3.0",
+        "larastan/larastan": "^3.14",
         "laravel/pint": "^1.30",
         "livewire/livewire": "^4.4",
+        "orchestra/pest-plugin-testbench": "^3.3|^4.1|^5.0",
         "orchestra/testbench": "^10.0|^11.0",
-        "phpunit/phpunit": "^11.5|^12.0|^13.0"
+        "pestphp/pest": "^3.8.2|^4.0|^5.0",
+        "phpunit/phpunit": "^11.5|^12.0|^13.0",
+        "rector/rector": "^2.8"
+    },
+    "suggest": {
+        "datalogix/tallkit": "Provides the <tk:> Blade components the bundled Livewire views are built with (^1.2).",
+        "inertiajs/inertia-laravel": "Required to use the Inertia front-end (^2.0|^3.0).",
+        "livewire/livewire": "Required to use the Livewire front-end (^4.4)."
     },
     "repositories": [
         {
             "type": "path",
-            "url": "../laravel-guardian",
+            "url": "../{laravel-guardian}",
             "options": {
                 "symlink": true
             }
         },
         {
             "type": "path",
-            "url": "../laravel-guardian-plugin-kit",
+            "url": "../{tallkit}",
             "options": {
                 "symlink": true
             }
@@ -56,8 +65,16 @@
         }
     },
     "scripts": {
-        "lint": "vendor/bin/pint",
-        "test": "vendor/bin/phpunit"
+        "test": "@php vendor/bin/pest",
+        "lint": [
+            "@php vendor/bin/pint --test --blade",
+            "@php vendor/bin/phpstan analyse --memory-limit=1G",
+            "@php vendor/bin/rector --dry-run"
+        ],
+        "format": [
+            "@php vendor/bin/rector",
+            "@php vendor/bin/pint --blade"
+        ]
     },
     "extra": {
         "laravel": {
@@ -67,7 +84,10 @@
         }
     },
     "config": {
-        "sort-packages": true
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
     },
     "minimum-stability": "dev",
     "prefer-stable": true

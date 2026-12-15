@@ -2,8 +2,8 @@
 
 namespace Datalogix\GuardianInvitations\Exceptions;
 
+use Datalogix\Guardian\Contracts\IdentifierType;
 use Datalogix\Guardian\Exceptions\Concerns\HasRateLimitedMessage;
-use Datalogix\Guardian\Support\Identifiers;
 use Illuminate\Validation\ValidationException;
 
 class InvitationException extends ValidationException
@@ -12,13 +12,13 @@ class InvitationException extends ValidationException
 
     public static function rateLimited(int $seconds): static
     {
-        return static::rateLimitedMessage('password', $seconds);
+        return static::withRateLimitedMessage('password', $seconds);
     }
 
-    public static function taken(string $field): static
+    public static function taken(IdentifierType $identifier): static
     {
         return static::withMessages([
-            $field => [__('An account already exists with this :field.', ['field' => app(Identifiers::class)->get($field)?->label() ?? $field])],
+            $identifier->value => [__('An account already exists with this :field.', ['field' => $identifier->label()])],
         ]);
     }
 
@@ -33,6 +33,13 @@ class InvitationException extends ValidationException
     {
         return static::withMessages([
             'email' => [__('This account has no e-mail to send the invitation to.')],
+        ]);
+    }
+
+    public static function cannotAccess(): static
+    {
+        return static::withMessages([
+            'email' => [__('This account would not be allowed to log in here, so it was not invited.')],
         ]);
     }
 

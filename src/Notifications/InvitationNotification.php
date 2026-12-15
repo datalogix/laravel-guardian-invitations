@@ -21,6 +21,9 @@ class InvitationNotification extends Notification implements ShouldBeEncrypted, 
         $this->onQueue(config('guardian.queues.mail.queue'));
     }
 
+    /**
+     * @return array<int, string>
+     */
     public function via(object $notifiable): array
     {
         return ['mail'];

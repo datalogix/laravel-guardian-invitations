@@ -6,13 +6,8 @@ use Datalogix\Guardian\Features\Feature;
 use Datalogix\Guardian\Http\Middleware\RedirectIfAuthenticated;
 use Datalogix\Guardian\Http\Responses\LoginResponse;
 
-class InvitationFeature extends Feature
+class AcceptInvitationFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('accept-invitation');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'invitation';
@@ -33,7 +28,7 @@ class InvitationFeature extends Feature
         return 10;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'accept-invitation';
     }

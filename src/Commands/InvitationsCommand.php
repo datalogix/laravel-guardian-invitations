@@ -5,6 +5,7 @@ namespace Datalogix\GuardianInvitations\Commands;
 use Datalogix\Guardian\Commands\Concerns\FindsUsers;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianInvitations\Exceptions\InvitationException;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
 use Datalogix\GuardianInvitations\Support\Auth\Invitations;
 use Illuminate\Console\Command;
@@ -40,12 +41,12 @@ class InvitationsCommand extends Command
 
     protected function list(Fortress $fortress): int
     {
-        $identifier = $fortress->getIdentifierKey()->value;
+        $identifier = $fortress->getIdentifierType()->value;
         $column = Invitations::column();
 
-        $rows = InvitationsPlugin::for($fortress)->pendingInvitations()->get()->filter(fn ($user) => $fortress->canAccess($user))->values()->map(function ($user) use ($fortress, $identifier, $column) {
+        $rows = InvitationsPlugin::for($fortress)->pendingInvitations()->get()->filter(fn ($user): bool => $fortress->canAccess($user))->values()->map(function ($user) use ($fortress, $identifier, $column): array {
             $invitedAt = Carbon::parse($user->getAttribute($column));
-            $expiresAt = $invitedAt->copy()->addHours(InvitationsPlugin::for($fortress)->getInvitationExpireHours());
+            $expiresAt = $invitedAt->copy()->addHours(InvitationsPlugin::for($fortress)->getLinkExpireHours());
 
             return [
                 $user->getKey(),
@@ -75,19 +76,22 @@ class InvitationsCommand extends Command
         $failed = false;
 
         foreach ($users as $user) {
-            $name = $user->getAttribute($fortress->getIdentifierKey()->value);
+            $name = $user->getAttribute($fortress->getIdentifierType()->value);
 
-            if (! InvitationsPlugin::for($fortress)->isInvitationPending($user)) {
+            try {
+                InvitationsPlugin::for($fortress)->revokeInvitation($user);
+            } catch (InvitationException) {
                 $this->error("{$name} has no pending invitation.");
                 $failed = true;
 
                 continue;
             }
 
-            InvitationsPlugin::for($fortress)->revokeInvitation($user);
             $this->info("Revoked the invitation of {$name}.");
         }
 
-        return $this->warnMissing($missing) === static::FAILURE || $failed ? static::FAILURE : static::SUCCESS;
+        $this->warnMissing($missing);
+
+        return $missing !== [] || $failed ? static::FAILURE : static::SUCCESS;
     }
 }

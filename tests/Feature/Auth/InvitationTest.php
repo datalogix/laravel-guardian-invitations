@@ -2,13 +2,17 @@
 
 namespace Datalogix\GuardianInvitations\Tests\Feature\Auth;
 
-use Datalogix\Guardian\Actions\ResetPassword;
+use Datalogix\Guardian\Enums\Identifier;
 use Datalogix\Guardian\Events\AccountEventRecorded;
 use Datalogix\Guardian\Events\RevokingAccess;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\Guardian\Testing\Fixtures\BareGuard;
+use Datalogix\Guardian\Testing\Fixtures\SoftDeletingUser;
+use Datalogix\Guardian\Testing\Fixtures\User;
 use Datalogix\GuardianInvitations\Actions\AcceptInvitation;
 use Datalogix\GuardianInvitations\Actions\RequestNewInvitation;
 use Datalogix\GuardianInvitations\Enums\InvitationAccountEvent;
@@ -16,645 +20,457 @@ use Datalogix\GuardianInvitations\Events\InvitationAccepted;
 use Datalogix\GuardianInvitations\Events\InvitationRevoked;
 use Datalogix\GuardianInvitations\Exceptions\InvitationConfigurationException;
 use Datalogix\GuardianInvitations\Exceptions\InvitationException;
-use Datalogix\GuardianInvitations\Framework\Livewire\Pages\AcceptInvitation as AcceptInvitationPage;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
 use Datalogix\GuardianInvitations\Notifications\InvitationNotification;
 use Datalogix\GuardianInvitations\Support\Auth\Invitations;
-use Datalogix\GuardianInvitations\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\User;
+use Datalogix\GuardianInvitations\Tests\Concerns\ReadsInvitationLinks;
+use Exception;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Support\Facades\Password;
-use Livewire\Livewire;
+use Illuminate\Support\Facades\Schema;
 
-class InvitationTest extends TestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+uses(ReadsInvitationLinks::class);
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make())]);
+});
+
+beforeEach(function () {
+    Notification::fake();
+});
+
+function scheduledCommands(): string
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make())];
-    }
-
-    protected function byUsername(): array
-    {
-        return [Fortress::make()->admin()->default()->identifierKey('username')->plugin(InvitationsPlugin::make())];
-    }
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        Notification::fake();
-    }
-
-    protected function linkSentTo($user): string
-    {
-        $url = null;
-
-        Notification::assertSentTo($user, InvitationNotification::class, function (InvitationNotification $notification) use (&$url) {
-            $url = $notification->url;
-
-            return true;
-        });
-
-        return $url;
-    }
-
-    /**
-     * @return array{0: string, 1: string}
-     */
-    protected function userAndToken(string $link): array
-    {
-        parse_str((string) parse_url($link, PHP_URL_QUERY), $query);
-
-        return [$query['user'], $query['token']];
-    }
-
-    public function test_the_invited_at_migration_is_loaded(): void
-    {
-        $this->assertStringContainsString('add_invited_at_column_to_users_table', implode('|', $this->app->make('migrator')->paths()));
-    }
-
-    public function test_inviting_makes_the_account_and_e_mails_the_link(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'Jane@Example.com']);
-
-        $this->assertSame('jane@example.com', $user->email);
-        $this->assertNotNull($this->linkSentTo($user));
-        $this->assertNull($user->email_verified_at);
-    }
-
-    public function test_the_link_opens_the_page_for_that_account(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        $this->get($this->linkSentTo($user))->assertOk()->assertSee('accept-invitation valid jane@example.com');
-    }
-
-    public function test_choosing_the_password_signs_in_and_verifies_the_email(): void
-    {
-        Event::fake([InvitationAccepted::class]);
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        $result = app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
-
-        $this->assertEquals(AuthenticationFlowResult::authenticated(), $result);
-        $this->assertAuthenticatedAs($user);
-        $this->assertTrue(Hash::check('Chosen-password-1', $user->fresh()->password));
-        $this->assertNotNull($user->fresh()->email_verified_at);
-        Event::assertDispatched(InvitationAccepted::class);
-    }
-
-    public function test_the_link_stops_working_once_a_password_is_chosen(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
-        $this->app['auth']->guard()->logout();
-
-        $this->expectException(InvitationException::class);
-
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Another-password-2', 'password_confirmation' => 'Another-password-2']);
-    }
-
-    public function test_a_tampered_link_is_not_valid(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        $this->get($this->linkSentTo($user).'x')->assertOk()->assertSee('accept-invitation invalid');
-    }
-
-    public function test_an_expired_link_offers_a_new_one(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $link = $this->linkSentTo($user);
-
-        $this->travel(73)->hours();
-
-        $this->get($link)->assertOk()->assertSee('accept-invitation expired jane@example.com');
-    }
-
-    public function test_a_link_whose_password_was_chosen_says_so(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $link = $this->linkSentTo($user);
-        [$id, $token] = $this->userAndToken($link);
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
-        $this->app['auth']->guard()->logout();
-
-        $this->get($link)->assertOk()->assertSee('accept-invitation used');
-    }
-
-    public function test_an_expired_link_sends_a_new_one_a_few_times(): void
-    {
-        // The token depends on the second of the invitation, which each new link sets again.
-        $this->freezeTime();
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        for ($i = 0; $i < 3; $i++) {
-            app(RequestNewInvitation::class)($id, $token);
-        }
-
-        Notification::assertSentToTimes($user, InvitationNotification::class, 4);
-
-        $this->expectRateLimitedBy(InvitationException::class);
-
-        app(RequestNewInvitation::class)($id, $token);
-    }
-
-    public function test_inviting_without_the_feature_makes_no_account(): void
-    {
-        InvitationsPlugin::get()->configure(routeAction: false);
-
-        try {
-            InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-            $this->fail('No exception was thrown.');
-        } catch (InvitationConfigurationException) {
-        }
-
-        $this->assertSame(0, User::where('email', 'jane@example.com')->count());
-    }
-
-    public function test_an_email_already_taken_is_refused(): void
-    {
-        $this->createUser(['email' => 'jane@example.com']);
-
-        $this->expectException(InvitationException::class);
-
-        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'Jane@example.com']);
-    }
-
-    public function test_an_email_taken_while_inviting_is_refused_the_same_way(): void
-    {
-        // Another request saves the address between the check and the save: committed, unlike a write inside the transaction.
-        Guardian::getCurrentOrDefaultFortress()->databaseTransactions(false);
-        User::creating(function (User $user) {
-            if ($user->email === 'jane@example.com' && User::query()->where('email', 'jane@example.com')->doesntExist()) {
-                DB::table('users')->insert(['name' => 'Other', 'email' => 'jane@example.com', 'password' => 'x']);
-            }
-        });
-
-        try {
-            InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-            $this->fail('The taken address was not refused.');
-        } catch (InvitationException $exception) {
-            $this->assertArrayHasKey('email', $exception->errors());
-        }
-
-        Notification::assertNothingSent();
-    }
-
-    public function test_an_expired_invitation_is_refused_by_the_action_whatever_the_url(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        $this->travel(73)->hours();
-
-        $this->expectException(InvitationException::class);
-
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
-    }
-
-    public function test_an_expired_invitation_still_asks_for_a_new_one(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        $this->travel(73)->hours();
-        app(RequestNewInvitation::class)($id, $token);
-
-        Notification::assertSentToTimes($user, InvitationNotification::class, 2);
-    }
-
-    public function test_a_pending_account_can_be_invited_again_and_its_previous_link_stops_working(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $first = $this->linkSentTo($user);
-        $this->travel(1)->minutes();
-
-        InvitationsPlugin::get()->invite($user->fresh());
-
-        $this->get($first)->assertSee('accept-invitation invalid');
-        Notification::assertSentToTimes($user, InvitationNotification::class, 2);
-    }
-
-    public function test_an_account_whose_password_was_chosen_cannot_be_invited_again(): void
-    {
-        try {
-            InvitationsPlugin::get()->invite($this->createUser());
-            $this->fail('An account with a password was invited again.');
-        } catch (InvitationException $exception) {
-            $this->assertSame(['This account already has a password: send it a password reset instead.'], $exception->errors()['email']);
-        }
-    }
-
-    #[WithFortresses('pruned')]
-    public function test_an_invited_user_who_resets_the_password_is_no_longer_pending(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $link = $this->linkSentTo($user);
-
-        app(ResetPassword::class)([
-            'token' => Password::broker()->createToken($user),
-            'email' => 'jane@example.com',
-            'password' => 'Chosen-password-1',
-            'password_confirmation' => 'Chosen-password-1',
-        ]);
-
-        $this->assertFalse(InvitationsPlugin::get()->isInvitationPending($user->fresh()));
-        $this->get($link)->assertSee('accept-invitation used');
-
-        $this->travel(8)->days();
-        $this->artisan('guardian:prune')->assertSuccessful();
-        $this->assertNotNull($user->fresh());
-    }
-
-    public function test_an_invited_user_who_signs_in_with_guardian_another_way_is_no_longer_pending(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        app(PostAuthenticationFlow::class)->handle($user, false, 'passkey');
-
-        $this->assertFalse(InvitationsPlugin::get()->isInvitationPending($user->fresh()));
-    }
-
-    public function test_the_application_signing_in_as_an_invited_user_keeps_it_pending(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        Guardian::auth()->login($user);
-
-        $this->assertTrue(InvitationsPlugin::get()->isInvitationPending($user->fresh()));
-    }
-
-    public function test_the_invitation_is_recorded_with_who_invited(): void
-    {
-        Event::fake([AccountEventRecorded::class]);
-        $admin = $this->createUser();
-        $this->actingAs($admin);
-
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user)
-            && $event->event === InvitationAccountEvent::InvitationSent
-            && $event->details === ['invited_by' => ['type' => $admin->getMorphClass(), 'id' => (string) $admin->id]]
-            && $event->event->describe($event->details) === 'Invited');
-    }
-
-    public function test_prune_is_scheduled_for_the_invitations_alone(): void
-    {
-        $this->assertStringNotContainsString('guardian:prune', $this->scheduledCommands());
-    }
-
-    #[WithFortresses('pruned')]
-    public function test_prune_is_scheduled_when_invitations_are_pruned(): void
-    {
-        $this->assertStringContainsString('guardian:prune', $this->scheduledCommands());
-    }
-
-    protected function scheduledCommands(): string
-    {
-        return collect($this->app->make(Schedule::class)->events())->map(fn ($event) => $event->command ?? '')->implode('|');
-    }
-
-    public function test_the_invitations_of_another_fortress_are_not_listed_revoked_or_pruned(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com', 'can_access' => false]);
-        $user->forceFill(['invited_at' => now()->subYear()])->save();
-
-        $this->assertFalse(InvitationsPlugin::get()->isInvitationPending($user->fresh()));
-        $this->assertSame('invalid', app(Invitations::class)->linkState(Request::create($this->linkSentTo($user)))[0]);
-        $this->artisan('guardian:invitations')->expectsOutputToContain('No pending invitations.')->assertSuccessful();
-
-        try {
-            InvitationsPlugin::get()->invite($user->fresh());
-            $this->fail('The invitation of another fortress was sent again.');
-        } catch (InvitationException $exception) {
-            $this->assertSame(InvitationException::notPending()->getMessage(), $exception->getMessage());
-        }
-
-        $this->assertSame(0, app(Invitations::class)->prune(Guardian::getCurrentOrDefaultFortress()));
-        $this->assertNotNull(User::find($user->getKey()));
-    }
-
-    #[WithFortresses('byUsername')]
-    public function test_an_account_without_an_e_mail_cannot_be_invited(): void
-    {
-        try {
-            InvitationsPlugin::get()->invite(['name' => 'Jane', 'username' => 'jane1']);
-            $this->fail('An account nobody can open was made.');
-        } catch (InvitationException $exception) {
-            $this->assertSame(InvitationException::noEmail()->getMessage(), $exception->getMessage());
-        }
-
-        $this->assertNull(User::firstWhere('username', 'jane1'));
-    }
-
-    protected function oneNewLink(): array
-    {
-        return [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make(resendMaxAttempts: 1))];
-    }
-
-    #[WithFortresses('oneNewLink')]
-    public function test_how_many_new_links_an_expired_one_asks_for_is_up_to_the_fortress(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-        app(RequestNewInvitation::class)($id, $token);
-        $token = app(Invitations::class)->tokenFor(Guardian::getCurrentOrDefaultFortress(), $user->fresh());
-
-        $this->expectRateLimitedBy(InvitationException::class);
-
-        app(RequestNewInvitation::class)($id, $token);
-    }
-
-    public function test_an_account_taken_names_the_field_in_the_language_of_the_user(): void
-    {
-        $this->createUser(['email' => 'jane@example.com']);
-        app()->setLocale('pt_BR');
-
-        try {
-            InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-            $this->fail('A second account was made.');
-        } catch (InvitationException $exception) {
-            $this->assertStringContainsString('E-mail', $exception->errors()['email'][0]);
-        }
-    }
-
-    public function test_accepting_signs_out_whoever_had_the_account(): void
-    {
-        $revoked = [];
-        Event::listen(RevokingAccess::class, function (RevokingAccess $event) use (&$revoked) {
-            $revoked[] = [$event->user->getKey(), $event->everywhere];
-        });
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com', 'remember_token' => 'old']);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
-
-        $user->refresh();
-        $this->assertNull($user->invited_at);
-        $this->assertNotSame('old', $user->remember_token);
-        // This browser keeps the session accepting it signed in.
-        $this->assertSame([[$user->getKey(), false]], $revoked);
-    }
-
-    public function test_accepting_lets_the_plugins_save_columns_with_the_password(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        Guardian::getCurrentOrDefaultFortress()->savingPassword(fn ($user, string $password, string $reason) => ['name' => "{$reason}: {$password}"]);
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
-
-        $this->assertSame('invitation: Chosen-password-1', $user->fresh()->name);
-    }
-
-    public function test_the_invitations_and_their_acceptance_are_recorded(): void
-    {
-        Event::fake([AccountEventRecorded::class]);
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        InvitationsPlugin::get()->invite($user->fresh());
-        [$id, $token] = $this->userAndToken($this->linkSentTo($user));
-        app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
-
-        $this->assertSame(
-            ['Invited', 'A new invitation link was sent', 'Joined by invitation', 'Signed in with the invitation link'],
-            Event::dispatched(AccountEventRecorded::class)->map(fn (array $args) => $args[0]->event->describe($args[0]->details))->values()->all(),
-        );
-    }
-
-    public function test_the_invitation_events_are_kept_by_default_and_are_no_failures(): void
-    {
-        foreach (InvitationAccountEvent::cases() as $event) {
-            $this->assertTrue($event->isKeptByDefault());
-            $this->assertFalse($event->isFailure());
-        }
-    }
-
-    public function test_pending_invitations_can_be_listed_and_revoked(): void
-    {
-        Event::fake([InvitationRevoked::class]);
-        $jane = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $this->createUser(['email' => 'john@example.com']);
-        $link = $this->linkSentTo($jane);
-
-        $this->assertSame(['jane@example.com'], InvitationsPlugin::get()->pendingInvitations()->pluck('email')->all());
-        $this->assertTrue(InvitationsPlugin::get()->isInvitationPending($jane));
-
-        InvitationsPlugin::get()->revokeInvitation($jane);
-
-        $this->assertNull(User::firstWhere('email', 'jane@example.com'));
-        $this->get($link)->assertSee('accept-invitation invalid');
-        Event::assertDispatched(InvitationRevoked::class, fn ($event) => $event->user->is($jane) && ! $event->pruned);
-
-        $this->expectException(InvitationException::class);
-        InvitationsPlugin::get()->revokeInvitation(User::firstWhere('email', 'john@example.com'));
-    }
-
-    #[WithFortresses('pruned')]
-    public function test_prune_goes_through_every_invitation_not_accepted_in_time(): void
-    {
-        Event::fake([InvitationRevoked::class]);
-        $now = now();
-        $rows = [];
-
-        // The first one invited last: ordered by the date, it would come after the first page.
-        for ($i = 1; $i <= 1001; $i++) {
-            $rows[] = [
-                'name' => "User {$i}", 'email' => "user{$i}@example.com", 'password' => 'x', 'can_access' => true,
-                'invited_at' => $now->copy()->subDays(10)->addSeconds($i === 1 ? 5000 : $i),
-            ];
-        }
-
-        foreach (array_chunk($rows, 200) as $chunk) {
-            User::query()->insert($chunk);
-        }
-
-        $this->artisan('guardian:prune')->assertSuccessful();
-
-        $this->assertSame(0, User::query()->count());
-        Event::assertDispatched(InvitationRevoked::class, fn ($event) => $event->pruned);
-    }
-
-    #[WithFortresses('pruned')]
-    public function test_prune_deletes_the_invitations_not_accepted_in_time(): void
-    {
-        $old = InvitationsPlugin::get()->invite(['name' => 'Old', 'email' => 'old@example.com']);
-        $this->travel(8)->days();
-        InvitationsPlugin::get()->invite(['name' => 'New', 'email' => 'new@example.com']);
-        $this->createUser(['email' => 'active@example.com', 'created_at' => now()->subYear()]);
-
-        $this->artisan('guardian:prune')->assertSuccessful();
-
-        $this->assertNull($old->fresh());
-        $this->assertSame(['active@example.com', 'new@example.com'], User::query()->orderBy('email')->pluck('email')->all());
-    }
-
-    protected function pruned(): array
-    {
-        return [Fortress::make()->admin()->default()->plugin(InvitationsPlugin::make(pruneAfterDays: 7))];
-    }
-
-    /**
-     * The page the link opens. Livewire tests do not go through its route, which the HTTP tests cover.
-     */
-    protected function opening(string $state, $user, string $link, ?int $expires = null)
-    {
-        [$id, $token] = $this->userAndToken($link);
-        parse_str((string) parse_url($link, PHP_URL_QUERY), $query);
-
-        $this->app->instance(Invitations::class, new class($state, $user) extends Invitations
-        {
-            public function __construct(protected string $state, protected $user) {}
-
-            public function linkState(Request $request): array
-            {
-                return [$this->state, $this->user];
-            }
-        });
-
-        return Livewire::withQueryParams(['user' => $id, 'token' => $token, 'expires' => $expires ?? $query['expires']])->test(AcceptInvitationPage::class);
-    }
-
-    public function test_the_livewire_page_chooses_the_password(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        $this->opening('valid', $user, $this->linkSentTo($user))
-            ->assertSet('email', 'jane@example.com')
-            ->set('password', 'Chosen-password-1')
-            ->set('password_confirmation', 'Chosen-password-1')
-            ->call('submit')
-            ->assertRedirect();
-
-        $this->assertAuthenticatedAs($user);
-    }
-
-    public function test_the_livewire_page_opened_before_the_link_expired_refuses_after(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $page = $this->opening('valid', $user, $this->linkSentTo($user));
-
-        $this->travel(73)->hours();
-
-        $page->set('password', 'Chosen-password-1')
-            ->set('password_confirmation', 'Chosen-password-1')
-            ->call('submit')
-            ->assertSet('state', 'expired');
-
-        $this->assertGuest();
-    }
-
-    public function test_the_livewire_page_refuses_an_invitation_that_expired_before_its_link(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $page = $this->opening('valid', $user, $this->linkSentTo($user), expires: now()->addDays(30)->getTimestamp());
-
-        $this->travel(73)->hours();
-
-        $page->set('password', 'Chosen-password-1')
-            ->set('password_confirmation', 'Chosen-password-1')
-            ->call('submit')
-            ->assertSet('state', 'expired')
-            ->assertHasNoErrors();
-
-        $this->assertGuest();
-    }
-
-    public function test_the_livewire_page_of_an_expired_link_sends_a_new_one(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        $this->opening('expired', $user, $this->linkSentTo($user))->call('resend')->assertHasNoErrors();
-
-        Notification::assertSentToTimes($user, InvitationNotification::class, 2);
-    }
-
-    public function test_the_command_invites_a_pending_account_again(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-
-        $this->artisan('guardian:invite', ['email' => 'Jane@example.com'])
-            ->expectsOutput('Sent a new invitation to jane@example.com.')
-            ->assertSuccessful();
-
-        Notification::assertSentToTimes($user, InvitationNotification::class, 2);
-    }
-
-    public function test_the_command_does_not_invite_again_the_account_of_another_fortress(): void
-    {
-        $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com', 'can_access' => false]);
-
-        $this->artisan('guardian:invite', ['email' => 'jane@example.com'])->assertFailed();
-
-        Notification::assertSentToTimes($user, InvitationNotification::class, 1);
-    }
-
-    public function test_the_command_refuses_a_taken_email(): void
-    {
-        $this->createUser(['email' => 'jane@example.com']);
-
-        $this->artisan('guardian:invite', ['email' => 'jane@example.com'])->assertFailed();
-    }
-
-    public function test_the_command_invites(): void
-    {
-        $this->artisan('guardian:invite', ['email' => 'jane@example.com', '--name' => 'Jane'])
-            ->expectsOutput('Invited jane@example.com.')
-            ->assertSuccessful();
-
-        Notification::assertSentTo(User::firstWhere('email', 'jane@example.com'), InvitationNotification::class);
-    }
-
-    #[WithFortresses('byUsername')]
-    public function test_the_command_needs_the_login_when_it_is_not_the_email(): void
-    {
-        $this->artisan('guardian:invite', ['email' => 'jane@example.com'])->assertFailed();
-
-        $this->artisan('guardian:invite', ['email' => 'jane@example.com', '--login' => 'jane', '--set' => ['can_access=1']])->assertSuccessful();
-
-        $this->assertSame('jane', User::firstWhere('email', 'jane@example.com')->username);
-    }
-
-    public function test_the_command_lists_the_pending_invitations(): void
-    {
-        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $this->createUser(['email' => 'john@example.com']);
-
-        $this->artisan('guardian:invitations')
-            ->expectsOutputToContain('jane@example.com')
-            ->doesntExpectOutputToContain('john@example.com')
-            ->assertSuccessful();
-
-        $this->travel(73)->hours();
-
-        $this->artisan('guardian:invitations')->expectsOutputToContain('expired')->assertSuccessful();
-    }
-
-    public function test_the_command_revokes_invitations(): void
-    {
-        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
-        $this->createUser(['email' => 'john@example.com']);
-
-        $this->artisan('guardian:invitations', ['--revoke' => ['Jane@example.com']])
-            ->expectsOutput('Revoked the invitation of jane@example.com.')
-            ->assertSuccessful();
-
-        $this->assertNull(User::firstWhere('email', 'jane@example.com'));
-
-        $this->artisan('guardian:invitations', ['--revoke' => ['john@example.com', 'nobody@example.com']])
-            ->expectsOutput('john@example.com has no pending invitation.')
-            ->expectsOutput('Users not found: nobody@example.com')
-            ->assertFailed();
-
-        $this->artisan('guardian:invitations')->expectsOutput('No pending invitations.')->assertSuccessful();
-    }
+    return collect(app(Schedule::class)->events())->map(fn ($event) => $event->command ?? '')->implode('|');
 }
+
+test('the invited_at migration is loaded', function () {
+    expect(implode('|', $this->loadedMigrations()))->toContain('add_invited_at_column_to_users_table');
+});
+
+test('inviting makes the account and e-mails the link', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'Jane@Example.com']);
+
+    expect($user->email)->toBe('jane@example.com');
+    expect($this->linkSentTo($user))->not->toBeNull();
+    expect($user->email_verified_at)->toBeNull();
+});
+
+test('the link opens the page for that account', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+
+    $this->get($this->linkSentTo($user))->assertOk()->assertSee('accept-invitation valid jane@example.com');
+});
+
+test('choosing the password logs in and verifies the email', function () {
+    Event::fake([InvitationAccepted::class]);
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    $result = app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+
+    expect($result)->toEqual(PostAuthenticationFlowResult::authenticated());
+    $this->assertAuthenticatedAs($user);
+    expect(Hash::check('Chosen-password-1', $user->fresh()->password))->toBeTrue();
+    expect($user->fresh()->email_verified_at)->not->toBeNull();
+    Event::assertDispatched(InvitationAccepted::class);
+});
+
+test('the link stops working once a password is chosen', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+    $this->app['auth']->guard()->logout();
+
+    $this->expectException(InvitationException::class);
+
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Another-password-2', 'password_confirmation' => 'Another-password-2']);
+});
+
+/**
+ * The action of a request that checked the link before another one used it: it holds the user as it was then.
+ */
+function acceptingWith(Model $checked): AcceptInvitation
+{
+    return new class($checked) extends AcceptInvitation
+    {
+        public function __construct(protected Model $checked)
+        {
+            parent::__construct(app(Invitations::class), app(PostAuthenticationFlow::class));
+        }
+
+        public function invitedUser(string|int $userId, string $token, bool $evenExpired = false): Model
+        {
+            return $this->checked;
+        }
+    };
+}
+
+test('a link used by two requests at once chooses the password once', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+    $checked = app(AcceptInvitation::class)->invitedUser($id, $token);
+
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+    $this->app['auth']->guard()->logout();
+
+    expect(fn () => acceptingWith($checked)($id, $token, ['password' => 'Another-password-2', 'password_confirmation' => 'Another-password-2']))
+        ->toThrow(InvitationException::class);
+    expect(Hash::check('Chosen-password-1', $user->fresh()->password))->toBeTrue();
+    $this->assertGuest();
+});
+
+test('a link of a user deleted after the check chooses no password', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+    $checked = app(AcceptInvitation::class)->invitedUser($id, $token);
+    $user->delete();
+
+    expect(fn () => acceptingWith($checked)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']))
+        ->toThrow(InvitationException::class);
+    $this->assertGuest();
+});
+
+test('the link survives a key rotation', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $link = $this->linkSentTo($user);
+    config(['app.previous_keys' => [config('app.key')], 'app.key' => 'base64:'.base64_encode(random_bytes(32))]);
+
+    $this->get($link)->assertOk()->assertSee('accept-invitation valid jane@example.com');
+    [$id, $token] = $this->userAndToken($link);
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+    $this->assertAuthenticatedAs($user);
+});
+
+test('a tampered link is not valid', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+
+    $this->get($this->linkSentTo($user).'x')->assertOk()->assertSee('accept-invitation invalid');
+});
+
+test('an expired link offers a new one', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $link = $this->linkSentTo($user);
+
+    $this->travel(73)->hours();
+
+    $this->get($link)->assertOk()->assertSee('accept-invitation expired jane@example.com');
+});
+
+test('a link whose password was chosen says so', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $link = $this->linkSentTo($user);
+    [$id, $token] = $this->userAndToken($link);
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+    $this->app['auth']->guard()->logout();
+
+    $this->get($link)->assertOk()->assertSee('accept-invitation used');
+});
+
+test('an expired link sends a new one a few times', function () {
+    // The token depends on the second of the invitation, which each new link sets again.
+    $this->freezeTime();
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    for ($i = 0; $i < 3; $i++) {
+        app(RequestNewInvitation::class)($id, $token);
+    }
+
+    Notification::assertSentToTimes($user, InvitationNotification::class, 4);
+
+    $this->expectRateLimited(InvitationException::class);
+
+    app(RequestNewInvitation::class)($id, $token);
+});
+
+test('inviting without the feature makes no account', function () {
+    InvitationsPlugin::get()->configure(acceptInvitation: false);
+
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+        $this->fail('No exception was thrown.');
+    } catch (InvitationConfigurationException) {
+    }
+
+    expect(User::where('email', 'jane@example.com')->count())->toBe(0);
+});
+
+test('an email already taken is refused', function () {
+    $this->createUser(['email' => 'jane@example.com']);
+
+    $this->expectException(InvitationException::class);
+
+    InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'Jane@example.com']);
+});
+
+test('an invalid email is refused', function () {
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'not-an-email']);
+        $this->fail('The address was not refused.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors())->toHaveKey('email');
+    }
+
+    expect(User::query()->count())->toBe(0);
+    Notification::assertNothingSent();
+});
+
+test('an email of a soft deleted account is refused', function () {
+    Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
+    config(['auth.providers.users.model' => SoftDeletingUser::class]);
+    SoftDeletingUser::create(['name' => 'Old', 'email' => 'jane@example.com', 'password' => 'x'])->delete();
+
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'Jane@example.com']);
+        $this->fail('The address of the deleted account was not refused.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors())->toBe(InvitationException::taken(Identifier::Email)->errors());
+    }
+
+    Notification::assertNothingSent();
+});
+
+test('an email taken while inviting is refused the same way', function () {
+    // Another request saves the address between the check and the save: committed, unlike a write inside the transaction.
+    Guardian::getCurrentOrDefaultFortress()->databaseTransactions(false);
+    User::creating(function (User $user) {
+        if ($user->email === 'jane@example.com' && User::query()->where('email', 'jane@example.com')->doesntExist()) {
+            DB::table('users')->insert(['name' => 'Other', 'email' => 'jane@example.com', 'password' => 'x']);
+        }
+    });
+
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+        $this->fail('The taken address was not refused.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors())->toHaveKey('email');
+    }
+
+    Notification::assertNothingSent();
+});
+
+test('an expired invitation is refused by the action whatever the url', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    $this->travel(73)->hours();
+
+    $this->expectException(InvitationException::class);
+
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+});
+
+test('an expired invitation still asks for a new one', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    $this->travel(73)->hours();
+    app(RequestNewInvitation::class)($id, $token);
+
+    Notification::assertSentToTimes($user, InvitationNotification::class, 2);
+});
+
+test('a pending account can be invited again and its previous link stops working', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $first = $this->linkSentTo($user);
+    $this->travel(1)->minutes();
+
+    InvitationsPlugin::get()->invite($user->fresh());
+
+    $this->get($first)->assertSee('accept-invitation invalid');
+    Notification::assertSentToTimes($user, InvitationNotification::class, 2);
+});
+
+test('an account whose password was chosen cannot be invited again', function () {
+    try {
+        InvitationsPlugin::get()->invite($this->createUser());
+        $this->fail('An account with a password was invited again.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors()['email'])->toBe(['This account already has a password: send it a password reset instead.']);
+    }
+});
+
+test('an invited user who logs in with guardian another way is no longer pending', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+
+    app(PostAuthenticationFlow::class)->handle(new LoginAttempt($user, false, 'passkey'));
+
+    expect(InvitationsPlugin::get()->isInvitationPending($user->fresh()))->toBeFalse();
+});
+
+test('the application logging in as an invited user keeps it pending', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+
+    Guardian::auth()->login($user);
+
+    expect(InvitationsPlugin::get()->isInvitationPending($user->fresh()))->toBeTrue();
+});
+
+test('the invitation is recorded with who invited', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $admin = $this->createUser();
+    $this->actingAs($admin);
+
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+
+    Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user)
+        && $event->type === InvitationAccountEvent::InvitationSent
+        && $event->details === ['invited_by' => ['type' => $admin->getMorphClass(), 'id' => (string) $admin->id]]
+        && $event->type->describe($event->details) === 'Invited');
+});
+
+test('prune is scheduled for the invitations alone', function () {
+    expect(scheduledCommands())->not->toContain('guardian:prune');
+});
+
+test('the invitations of another fortress are not listed revoked or pruned', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $user->forceFill(['can_access' => false, 'invited_at' => now()->subYear()])->save();
+
+    expect(InvitationsPlugin::get()->isInvitationPending($user->fresh()))->toBeFalse();
+    expect(app(Invitations::class)->linkState(Request::create($this->linkSentTo($user)))[0])->toBe('invalid');
+    $this->artisan('guardian:invitations')->expectsOutputToContain('No pending invitations.')->assertSuccessful();
+
+    try {
+        InvitationsPlugin::get()->invite($user->fresh());
+        $this->fail('The invitation of another fortress was sent again.');
+    } catch (InvitationException $exception) {
+        expect($exception->getMessage())->toBe(InvitationException::notPending()->getMessage());
+    }
+
+    expect(app(Invitations::class)->prune(Guardian::getCurrentOrDefaultFortress()))->toBe(0);
+    expect(User::find($user->getKey()))->not->toBeNull();
+});
+
+test('a user the fortress keeps out is not invited', function () {
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com', 'can_access' => false]);
+        $this->fail('A user the fortress keeps out was invited.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors())->toBe(InvitationException::cannotAccess()->errors());
+    }
+
+    expect(User::firstWhere('email', 'jane@example.com'))->toBeNull();
+    Notification::assertNothingSent();
+});
+
+test('an account taken names the field in the language of the user', function () {
+    $this->createUser(['email' => 'jane@example.com']);
+    app()->setLocale('pt_BR');
+
+    try {
+        InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+        $this->fail('A second account was made.');
+    } catch (InvitationException $exception) {
+        expect($exception->errors()['email'][0])->toContain('E-mail');
+    }
+});
+
+test('accepting logs out whoever had the account', function () {
+    $revoked = [];
+    Event::listen(RevokingAccess::class, function (RevokingAccess $event) use (&$revoked) {
+        $revoked[] = [$event->user->getKey(), $event->everywhere];
+    });
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com', 'remember_token' => 'old']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
+
+    $user->refresh();
+    expect($user->invited_at)->toBeNull();
+    expect($user->remember_token)->not->toBe('old');
+    // This browser keeps the session accepting it logged in.
+    expect($revoked)->toBe([[$user->getKey(), false]]);
+});
+
+test('accepting lets the plugins save columns with the password', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    Guardian::getCurrentOrDefaultFortress()->savingPassword('reason', fn ($user, string $password, string $reason) => ['name' => "{$reason}: {$password}"]);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
+
+    expect($user->fresh()->name)->toBe('invitation: Chosen-password-1');
+});
+
+test('the invitations and their acceptance are recorded', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    InvitationsPlugin::get()->invite($user->fresh());
+    [$id, $token] = $this->userAndToken($this->linkSentTo($user));
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1']);
+
+    expect(Event::dispatched(AccountEventRecorded::class)->map(fn (array $args) => $args[0]->type->describe($args[0]->details))->values()->all())->toBe(['Invited', 'A new invitation link was sent', 'Joined by invitation', 'Logged in with the invitation link']);
+});
+
+test('the invitation events are kept by default and are no failures', function () {
+    foreach (InvitationAccountEvent::cases() as $event) {
+        expect($event->isKeptByDefault())->toBeTrue();
+        expect($event->isFailure())->toBeFalse();
+    }
+});
+
+test('an invitation accepted after it was read is not revoked', function () {
+    Event::fake([InvitationRevoked::class]);
+    $read = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    [$id, $token] = $this->userAndToken($this->linkSentTo($read));
+    app(AcceptInvitation::class)($id, $token, ['password' => 'Chosen-password-1', 'password_confirmation' => 'Chosen-password-1']);
+
+    expect(fn () => InvitationsPlugin::get()->revokeInvitation($read))
+        ->toThrow(InvitationException::class, InvitationException::notPending()->getMessage());
+
+    expect($read->fresh())->not->toBeNull();
+    Event::assertNotDispatched(InvitationRevoked::class);
+});
+
+test('pending invitations can be listed and revoked', function () {
+    Event::fake([InvitationRevoked::class]);
+    $jane = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    $this->createUser(['email' => 'john@example.com']);
+    $link = $this->linkSentTo($jane);
+
+    expect(InvitationsPlugin::get()->pendingInvitations()->pluck('email')->all())->toBe(['jane@example.com']);
+    expect(InvitationsPlugin::get()->isInvitationPending($jane))->toBeTrue();
+
+    InvitationsPlugin::get()->revokeInvitation($jane);
+
+    expect(User::firstWhere('email', 'jane@example.com'))->toBeNull();
+    $this->get($link)->assertSee('accept-invitation invalid');
+    Event::assertDispatched(InvitationRevoked::class, fn ($event) => $event->user->is($jane) && ! $event->pruned);
+
+    $this->expectException(InvitationException::class);
+    InvitationsPlugin::get()->revokeInvitation(User::firstWhere('email', 'john@example.com'));
+});
+
+test('the plugin tells its fortress and column', function () {
+    expect(InvitationsPlugin::get()->getFortress())->toBe(Guardian::getDefaultFortress());
+    expect(InvitationsPlugin::get()->getColumn())->toBe('invited_at');
+});
+
+test('a guard without a user provider finds no invited user', function () {
+    Auth::extend('bare', fn () => new BareGuard);
+    config(['auth.guards.bare' => ['driver' => 'bare']]);
+    Guardian::setCurrentFortress(Fortress::make()->id('bare')->guard('bare'));
+
+    expect(app(AcceptInvitation::class)->findUser(1))->toBeNull();
+});
+
+test('a conflict while inviting again is not hidden', function () {
+    $user = InvitationsPlugin::get()->invite(['name' => 'Jane', 'email' => 'jane@example.com']);
+    User::saving(fn () => throw new UniqueConstraintViolationException('sqlite', 'update users', [], new Exception('UNIQUE constraint failed')));
+
+    $this->expectException(UniqueConstraintViolationException::class);
+
+    InvitationsPlugin::get()->invite($user->fresh());
+});

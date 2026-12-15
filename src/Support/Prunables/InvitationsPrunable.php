@@ -13,10 +13,10 @@ class InvitationsPrunable implements Prunable
 {
     public function prune(array $fortresses, ?int $days = null): int
     {
-        return array_sum(array_map(fn (Fortress $fortress) => app(Invitations::class)->prune($fortress), $fortresses));
+        return array_sum(array_map(fn (Fortress $fortress) => app(Invitations::class)->prune($fortress, $days), $fortresses));
     }
 
-    public function describe(int $count): string
+    public function describeCount(int $count): string
     {
         return "{$count} invitation(s) not accepted";
     }

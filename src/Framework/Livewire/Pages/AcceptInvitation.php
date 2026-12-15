@@ -3,14 +3,14 @@
 namespace Datalogix\GuardianInvitations\Framework\Livewire\Pages;
 
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
-use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Notifier;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Status;
 use Datalogix\GuardianInvitations\Actions\AcceptInvitation as AcceptInvitationAction;
 use Datalogix\GuardianInvitations\Actions\RequestNewInvitation;
 use Datalogix\GuardianInvitations\Exceptions\InvitationException;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
 use Datalogix\GuardianInvitations\Support\Auth\Invitations;
+use Illuminate\Database\Eloquent\Model;
 use Livewire\Attributes\Locked;
 
 class AcceptInvitation extends Page
@@ -47,6 +47,9 @@ class AcceptInvitation extends Page
         $this->email = $user === null ? null : UserAttributes::get($user, 'email');
     }
 
+    /**
+     * @return mixed
+     */
     public function submit()
     {
         $action = app(AcceptInvitationAction::class);
@@ -63,7 +66,7 @@ class AcceptInvitation extends Page
 
             $result = $action($this->userId, $this->token, $data);
 
-            return Guardian::respondToAuthenticationFlow($result, InvitationsPlugin::get()->getInvitationFeature()->getResponse());
+            return $result->toResponse(InvitationsPlugin::get()->getAcceptInvitationFeature()->getResponse());
         }, 'password', 'password_confirmation');
     }
 
@@ -71,7 +74,7 @@ class AcceptInvitation extends Page
     {
         $user = $action->invitedUser($this->userId, $this->token, evenExpired: true);
 
-        return $user !== null && app(Invitations::class)->hasExpired($action->fortress(), $user);
+        return $user instanceof Model && app(Invitations::class)->hasExpired($action->fortress(), $user);
     }
 
     public function resend(): void
@@ -83,11 +86,11 @@ class AcceptInvitation extends Page
         try {
             app(RequestNewInvitation::class)($this->userId, $this->token);
         } catch (InvitationException $exception) {
-            $this->notifyFailure($exception);
+            $this->flashFailure($exception);
 
             return;
         }
 
-        Notifier::notify('We sent you a new link. Check your e-mail.', 'success');
+        Status::flash('We sent you a new link. Check your e-mail.', 'success');
     }
 }

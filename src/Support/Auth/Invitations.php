@@ -2,9 +2,13 @@
 
 namespace Datalogix\GuardianInvitations\Support\Auth;
 
-use Datalogix\Guardian\Enums\IdentifierKey;
+use Datalogix\Guardian\Contracts\IdentifierType;
+use Datalogix\Guardian\Enums\Identifier;
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Security\KeyedHash;
 use Datalogix\GuardianInvitations\Actions\AcceptInvitation;
 use Datalogix\GuardianInvitations\Enums\InvitationAccountEvent;
 use Datalogix\GuardianInvitations\Events\InvitationRevoked;
@@ -12,7 +16,7 @@ use Datalogix\GuardianInvitations\Exceptions\InvitationConfigurationException;
 use Datalogix\GuardianInvitations\Exceptions\InvitationException;
 use Datalogix\GuardianInvitations\InvitationsPlugin;
 use Datalogix\GuardianInvitations\Notifications\InvitationNotification;
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -20,6 +24,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
 /**
@@ -30,7 +35,8 @@ use Illuminate\Support\Str;
 class Invitations
 {
     /**
-     * @param  array<string, mixed>|Model  $user  The attributes of a new account, or a pending one to invite again.
+     * @param  array<string, mixed>|(Model&Authenticatable)  $user  The attributes of a new account, or a pending one to invite again.
+     * @return Model&Authenticatable
      */
     public function invite(Fortress $fortress, array|Model $user): Model
     {
@@ -47,9 +53,14 @@ class Invitations
         }
 
         try {
-            $user = $fortress->wrapInDatabaseTransaction(function () use ($fortress, $user, $again) {
+            $user = $fortress->wrapInDatabaseTransaction(function () use ($fortress, $user, $again): Model {
                 if (! $again) {
                     $user = $this->makeAccount($fortress, $user);
+
+                    // Its link would open as invalid, and this fortress could neither invite it again nor revoke it.
+                    if ($fortress->cannotAccess($user)) {
+                        throw InvitationException::cannotAccess();
+                    }
                 }
 
                 // Before saving: the link is the only way in, so an account it can't be sent to would be left unusable.
@@ -70,9 +81,11 @@ class Invitations
             throw $exception;
         }
 
+        assert(method_exists($user, 'notify'));
+
         $user->notify(app(InvitationNotification::class, [
             'url' => $this->url($fortress, $user),
-            'hours' => InvitationsPlugin::for($fortress)->getInvitationExpireHours(),
+            'hours' => InvitationsPlugin::for($fortress)->getLinkExpireHours(),
         ]));
 
         $fortress->recordAccountEvent($user, InvitationAccountEvent::InvitationSent, array_filter([
@@ -84,13 +97,14 @@ class Invitations
     }
 
     /**
-     * Whoever is signed in, on the guard the route uses, for the activity: not shown to the invited user.
+     * Whoever is logged in to the current fortress, for the activity: not shown to the invited user. Not the default
+     * guard, where someone else may be logged in.
      *
      * @return array{type: string, id: string}|null
      */
     protected function inviter(Model $invited): ?array
     {
-        $inviter = auth()->user();
+        $inviter = Guardian::getCurrentOrDefaultFortress()->user();
 
         if (! $inviter instanceof Model || $inviter->is($invited)) {
             return null;
@@ -103,10 +117,14 @@ class Invitations
      * Not saved yet.
      *
      * @param  array<string, mixed>  $attributes
+     * @return Model&Authenticatable
      */
     protected function makeAccount(Fortress $fortress, array $attributes): Model
     {
-        $modelClass = $fortress->authModelClass();
+        $modelClass = $fortress->getUserModelClass();
+
+        $this->validate($fortress, $attributes);
+
         $attributes = $this->normalize($fortress, $attributes);
 
         $this->ensureNotTaken($fortress, $attributes);
@@ -119,17 +137,56 @@ class Invitations
     }
 
     /**
+     * With the rules of the identifier, as registering checks it: an account whose identifier it refuses could never log in.
+     *
+     * @param  array<string, mixed>  $attributes  As given: the rules accept what normalize() takes out, like the dots of a CPF.
+     */
+    protected function validate(Fortress $fortress, array $attributes): void
+    {
+        $identifiers = $this->identifiers($fortress);
+
+        // Left out when it is not the login, it is refused below as an account the link can't be sent to.
+        if ($fortress->getIdentifierType() !== Identifier::Email && ! array_key_exists('email', $attributes)) {
+            unset($identifiers[Identifier::Email->value]);
+        }
+
+        $validator = Validator::make(
+            $attributes,
+            array_map(fn (IdentifierType $identifier): array => $identifier->rules(), $identifiers),
+            attributes: array_map(fn (IdentifierType $identifier): string => $identifier->label(), $identifiers),
+        );
+
+        if ($validator->fails()) {
+            throw new InvitationException($validator);
+        }
+    }
+
+    /**
+     * Also by the deleted accounts a model with soft deletes keeps: the unique index of the column still has them.
+     *
      * @param  array<string, mixed>  $attributes  Normalized.
      */
     protected function ensureNotTaken(Fortress $fortress, array $attributes): void
     {
-        $modelClass = $fortress->authModelClass();
+        $modelClass = $fortress->getUserModelClass();
 
-        foreach (array_unique(['email', $fortress->getIdentifierKey()->value]) as $field) {
-            if (filled($attributes[$field] ?? null) && $modelClass::query()->where($field, $attributes[$field])->exists()) {
-                throw InvitationException::taken($field);
+        foreach ($this->identifiers($fortress) as $field => $identifier) {
+            if (filled($attributes[$field] ?? null) && UserAttributes::isTaken($modelClass, $field, $attributes[$field])) {
+                throw InvitationException::taken($identifier);
             }
         }
+    }
+
+    /**
+     * The e-mail, where the link goes, and the login, by the column of each.
+     *
+     * @return array<string, IdentifierType>
+     */
+    protected function identifiers(Fortress $fortress): array
+    {
+        $identifierKey = $fortress->getIdentifierType();
+
+        return [Identifier::Email->value => Identifier::Email, $identifierKey->value => $identifierKey];
     }
 
     /**
@@ -138,10 +195,10 @@ class Invitations
      */
     protected function normalize(Fortress $fortress, array $attributes): array
     {
-        $identifierKey = $fortress->getIdentifierKey();
+        $identifierKey = $fortress->getIdentifierType();
 
         if (isset($attributes['email'])) {
-            $attributes['email'] = IdentifierKey::Email->normalize($attributes['email']);
+            $attributes['email'] = Identifier::Email->normalize($attributes['email']);
         }
 
         if (isset($attributes[$identifierKey->value])) {
@@ -153,17 +210,22 @@ class Invitations
 
     public static function column(): string
     {
-        return config('guardian-invitations.column') ?? 'invited_at';
+        return config('guardian-invitations.columns.invited_at') ?? 'invited_at';
     }
 
     /**
      * Of a user of this fortress: one sharing the model with another fortress is that fortress's invitation.
+     *
+     * @param  Model&Authenticatable  $user
      */
     public function isPending(Fortress $fortress, Model $user): bool
     {
         return $this->awaitsPassword($fortress, $user) && $fortress->canAccess($user);
     }
 
+    /**
+     * @param  Model&Authenticatable  $user
+     */
     protected function awaitsPassword(Fortress $fortress, Model $user): bool
     {
         return filled(UserAttributes::get($user, static::column()));
@@ -182,52 +244,85 @@ class Invitations
     /**
      * The accounts whose password was not chosen yet. With a model shared by fortresses, also those of the
      * others: `canAccessFortress()` is not a query, so filter them with isPending().
+     *
+     * @return Builder<Model&Authenticatable>
      */
     public function pending(Fortress $fortress): Builder
     {
         $column = static::column();
 
-        return $fortress->authModelClass()::query()->whereNotNull($column)->orderBy($column);
+        return $fortress->getUserModelClass()::query()->whereNotNull($column)->orderBy($column);
     }
 
     /**
      * Deletes the account, made only for the invitation: its link stops working.
+     *
+     * @param  Model&Authenticatable  $user
      */
-    public function revoke(Fortress $fortress, Model $user, bool $pruned = false): void
+    public function revoke(Fortress $fortress, Model $user): void
     {
-        if (! $this->isPending($fortress, $user)) {
-            throw InvitationException::notPending();
-        }
+        $deleted = $this->deletePending($fortress, $user) ?? throw InvitationException::notPending();
 
-        method_exists($user, 'forceDelete') ? $user->forceDelete() : $user->delete();
-
-        event(new InvitationRevoked($fortress, $user, $pruned));
+        event(new InvitationRevoked($fortress, $deleted));
     }
 
     /**
-     * The invitations not accepted within the days the fortress keeps them.
+     * Read again under a lock, like accepting does: an account accepted since `$user` was read is in use. With
+     * `$invitedBefore`, one invited again since then is kept too. Null when nothing was deleted.
+     *
+     * @param  Model&Authenticatable  $user
+     * @return (Model&Authenticatable)|null
      */
-    public function prune(Fortress $fortress): int
+    protected function deletePending(Fortress $fortress, Model $user, ?Carbon $invitedBefore = null): ?Model
     {
-        $days = InvitationsPlugin::for($fortress)->getInvitationPruneDays();
+        return $fortress->wrapInDatabaseTransaction(function () use ($fortress, $user, $invitedBefore): ?Model {
+            // Without scopes: a soft-deleted account may still be revoked.
+            $locked = $user->newQueryWithoutScopes()->lockForUpdate()->whereKey($user->getKey())->first();
 
-        if ($days === false || ! InvitationsPlugin::enabledFor($fortress)) {
+            if (! $locked instanceof Model || ! $this->isPending($fortress, $locked)) {
+                return null;
+            }
+
+            if ($invitedBefore instanceof Carbon && ! $this->invitedAt($fortress, $locked)->lt($invitedBefore)) {
+                return null;
+            }
+
+            $locked->forceDelete();
+
+            return $locked;
+        });
+    }
+
+    /**
+     * The invitations not accepted within the days the fortress keeps them, or `$days` (from `guardian:prune
+     * --days`) in a fortress that prunes them. Every fortress is given: those without the plugin keep nothing.
+     */
+    public function prune(Fortress $fortress, ?int $days = null): int
+    {
+        if (! InvitationsPlugin::enabledFor($fortress)) {
             return 0;
         }
 
+        $pruneAfterDays = InvitationsPlugin::for($fortress)->getPruneAfterDays();
+
+        if ($pruneAfterDays === false) {
+            return 0;
+        }
+
+        $days ??= $pruneAfterDays;
+
+        $invitedBefore = now()->subDays($days);
         $count = 0;
 
         // One by one, so the model events clean up what Guardian keeps about them.
         // Without the order of pending(): lazyById() pages by the key alone.
-        $query = $this->pending($fortress)->reorder()->where(static::column(), '<', now()->subDays($days));
+        $query = $this->pending($fortress)->reorder()->where(static::column(), '<', $invitedBefore);
 
         foreach ($query->lazyById() as $user) {
-            if (! $fortress->canAccess($user)) {
-                continue;
+            if (($deleted = $this->deletePending($fortress, $user, $invitedBefore)) instanceof Model) {
+                event(new InvitationRevoked($fortress, $deleted, pruned: true));
+                $count++;
             }
-
-            $this->revoke($fortress, $user, pruned: true);
-            $count++;
         }
 
         return $count;
@@ -238,7 +333,7 @@ class Invitations
      * `used` once a password was chosen, `invalid` when it was not signed by the application,
      * was revoked or replaced by a newer one.
      *
-     * @return array{0: string, 1: ?Model}
+     * @return array{0: string, 1: (Model&Authenticatable)|null}
      */
     public function linkState(Request $request): array
     {
@@ -267,41 +362,61 @@ class Invitations
 
     /**
      * Bound to the date of the invitation, which tells when it expires.
+     *
+     * @param  Model&Authenticatable  $user
      */
     public function tokenFor(Fortress $fortress, Model $user): string
     {
-        return hash_hmac('sha256', $user->getAuthPassword().'|'.$this->invitedAt($fortress, $user)->getTimestamp(), (string) config('app.key'));
+        return KeyedHash::make($this->tokenSubject($fortress, $user));
     }
 
     /**
      * `evenExpired` for asking for a new link: an expired one still says who it was sent to.
+     *
+     * @param  Model&Authenticatable  $user
      */
     public function isValid(Fortress $fortress, Model $user, string $token, bool $evenExpired = false): bool
     {
         return $token !== ''
             && $this->isPending($fortress, $user)
-            && hash_equals($this->tokenFor($fortress, $user), $token)
+            && KeyedHash::check($this->tokenSubject($fortress, $user), $token)
             && ($evenExpired || ! $this->hasExpired($fortress, $user));
     }
 
     /**
      * Checked apart from the signature of the URL, which only the routes check.
+     *
+     * @param  Model&Authenticatable  $user
      */
     public function hasExpired(Fortress $fortress, Model $user): bool
     {
-        return $this->invitedAt($fortress, $user)->addHours(InvitationsPlugin::for($fortress)->getInvitationExpireHours())->isPast();
+        return $this->invitedAt($fortress, $user)->addHours(InvitationsPlugin::for($fortress)->getLinkExpireHours())->isPast();
     }
 
+    /**
+     * @param  Model&Authenticatable  $user
+     */
+    protected function tokenSubject(Fortress $fortress, Model $user): string
+    {
+        return $user->getAuthPassword().'|'.$this->invitedAt($fortress, $user)->getTimestamp();
+    }
+
+    /**
+     * @param  Model&Authenticatable  $user
+     */
     protected function invitedAt(Fortress $fortress, Model $user): Carbon
     {
         return Carbon::parse(UserAttributes::get($user, static::column()));
     }
 
+    /**
+     * @param  Model&Authenticatable  $user
+     */
     protected function url(Fortress $fortress, Model $user): string
     {
         return URL::temporarySignedRoute(
-            $fortress->generateRouteName(InvitationsPlugin::for($fortress)->getInvitationFeature()->getRouteName()),
-            now()->addHours(InvitationsPlugin::for($fortress)->getInvitationExpireHours()),
+            $fortress->generateRouteName(InvitationsPlugin::for($fortress)->getAcceptInvitationFeature()->getRouteName()),
+            now()->addHours(InvitationsPlugin::for($fortress)->getLinkExpireHours()),
             ['user' => $user->getAuthIdentifier(), 'token' => $this->tokenFor($fortress, $user)],
         );
     }

@@ -23,8 +23,8 @@ class RequestNewInvitation
 
         $this->reserveAttempt(
             $this->throttleKey((string) $user->getAuthIdentifier(), includeIp: false),
-            InvitationsPlugin::get()->getInvitationResendMaxAttempts(),
-            fn (int $seconds) => throw InvitationException::rateLimited($seconds),
+            InvitationsPlugin::get()->getResendMaxAttempts(),
+            fn (int $seconds): never => throw InvitationException::rateLimited($seconds),
             static::DECAY_SECONDS,
         );
 
