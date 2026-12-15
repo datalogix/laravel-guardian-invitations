@@ -21,7 +21,9 @@ jobs:
       exclude: |
         [
           {"laravel": "^13.40", "php": "8.2"},
+          {"laravel": "^12.71", "php": "8.6"},
           {"stability": "prefer-lowest", "php": "8.4"},
-          {"stability": "prefer-lowest", "php": "8.5"}
+          {"stability": "prefer-lowest", "php": "8.5"},
+          {"stability": "prefer-lowest", "php": "8.6"}
         ]
       typecheck: false
