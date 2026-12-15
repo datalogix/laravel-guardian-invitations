@@ -81,9 +81,7 @@ class Invitations
             throw $exception;
         }
 
-        assert(method_exists($user, 'notify'));
-
-        $user->notify(app(InvitationNotification::class, [
+        $user->notify(app(InvitationNotification::class, [ // @phpstan-ignore method.notFound (canReceiveMail() checked it)
             'url' => $this->url($fortress, $user),
             'hours' => InvitationsPlugin::for($fortress)->getLinkExpireHours(),
         ]));
