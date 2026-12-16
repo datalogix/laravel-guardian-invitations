@@ -14,7 +14,7 @@ npm run lint && npm run typecheck              # ESLint + Prettier (checking, al
 ```
 
 - The core comes from `../laravel-guardian` through a symlinked path repository; without that folder, as in CI, from Packagist. A change the plugin needs from the core is made in `../laravel-guardian`, never worked around here. tallkit isn't in `require-dev`: `composer require --dev datalogix/tallkit:@dev` installs it from `../tallkit` to run `tests/Tallkit`, skipped without it; revert `composer.json` after.
-- CI: `.github/workflows/datalogix.yml` calls the shared `datalogix/workflows` package pipeline; `.github/workflows/tests.yml` calls the core's `plugin.yml` with `inertia`, `inertia-pages`, `tallkit` and `databases` on.
+- CI: `.github/workflows/datalogix.yml` calls the shared `datalogix/workflows` package pipeline, with `variants` (the tests without each optional package and with inertia-laravel 2), the real databases (`database` with `database-on: newest`) and `js-composer` for the typecheck of the pages; `.github/workflows/tests.yml` calls the core's `plugin.yml` with `inertia-pages` and `tallkit` on.
 - The npm scripts need Node ^22.22.2, ^24.15.0 or 26+ (`engines.node`).
 
 ## Tests
