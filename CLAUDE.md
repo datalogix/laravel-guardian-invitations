@@ -46,3 +46,5 @@ Shared by every plugin and copied from the core's `CLAUDE.md` and `docs/writing-
 - Before 1.0, breaking changes are done directly (commits like `refactor!:`, released as the next minor), with no `@deprecated` shims or fallbacks.
 - English texts are the translation keys; new strings also go in `resources/lang/pt_BR.json`. `tests/Unit/TranslationsTest.php` checks them.
 - Docs: `docs/<plugin>.md` and its `docs/README.md` menu, in the order of `docs/writing-plugins.md#conventions`; links to the core or another plugin are their GitHub URLs. The README only links to them and tells how to test.
+- Issues and pull requests: English
+- Commits: Conventional Commits
