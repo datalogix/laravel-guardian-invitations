@@ -15,15 +15,19 @@ jobs:
     uses: datalogix/workflows/.github/workflows/package.yml@v2
     secrets: inherit
     # The lowest versions composer.json allows, so prefer-lowest tests the minimums it declares.
-    # The pages import Guardian's components from vendor/, which the js job doesn't install: tests.yml typechecks them.
+    # The pages import Guardian's components from vendor/, which js-composer installs for the typecheck.
+    # Both front-ends are optional: the variants run the tests without each of them (without both, only the unit
+    # tests, as a fortress with features can't boot) and with the newest inertia-laravel 2.x.
+    # The migrations run once on each real database, on the newest combination.
     with:
       laravel: '["^12.71", "^13.40"]'
-      exclude: |
+      js-composer: true
+      database: '["sqlite", "mysql", "mariadb", "postgres"]'
+      database-on: newest
+      variants: |
         [
-          {"laravel": "^13.40", "php": "8.2"},
-          {"laravel": "^12.71", "php": "8.6"},
-          {"stability": "prefer-lowest", "php": "8.4"},
-          {"stability": "prefer-lowest", "php": "8.5"},
-          {"stability": "prefer-lowest", "php": "8.6"}
+          {"name": "no-livewire", "remove": "livewire/livewire", "args": "--exclude-group=livewire", "lowest": true},
+          {"name": "no-inertia", "remove": "inertiajs/inertia-laravel", "args": "--exclude-group=inertia", "lowest": true},
+          {"name": "no-front-end", "remove": "livewire/livewire inertiajs/inertia-laravel", "args": "--exclude-group=livewire --exclude-group=inertia tests/Unit", "lowest": true},
+          {"name": "inertia-v2", "require": "inertiajs/inertia-laravel:^2.0"}
         ]
-      typecheck: false
