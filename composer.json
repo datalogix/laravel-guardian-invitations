@@ -18,7 +18,7 @@
     ],
     "require": {
         "php": "^8.2",
-        "datalogix/laravel-guardian": "^0.1",
+        "datalogix/laravel-guardian": "^0.2",
         "laravel/framework": "^12.71|^13.40"
     },
     "require-dev": {
@@ -78,7 +78,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "0.1.x-dev"
+            "dev-main": "0.2.x-dev"
         },
         "laravel": {
             "providers": [
