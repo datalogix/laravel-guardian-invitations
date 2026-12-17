@@ -412,10 +412,10 @@ class Invitations
      */
     protected function url(Fortress $fortress, Model $user): string
     {
-        return URL::temporarySignedRoute(
-            $fortress->generateRouteName(InvitationsPlugin::for($fortress)->getAcceptInvitationFeature()->getRouteName()),
-            now()->addHours(InvitationsPlugin::for($fortress)->getLinkExpireHours()),
+        return $fortress->signedRoute(
+            InvitationsPlugin::for($fortress)->getAcceptInvitationFeature()->getRouteName(),
             ['user' => $user->getAuthIdentifier(), 'token' => $this->tokenFor($fortress, $user)],
+            now()->addHours(InvitationsPlugin::for($fortress)->getLinkExpireHours()),
         );
     }
 }
